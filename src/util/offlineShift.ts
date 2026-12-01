@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { DeviceEventEmitter } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import ReactNativeBlobUtil from 'react-native-blob-util';
+import NetInfo from '@react-native-community/netinfo';
 import { api } from './api';
 
 const FS = ReactNativeBlobUtil.fs;
@@ -27,6 +28,7 @@ export interface OfflineShift {
   time_out: string | null;
   time_out_image?: string | null; // face photo taken at time out (none when auto-closed)
   auto_closed?: boolean; // closed by the app because the intern forgot to time out
+  upload_attempted?: boolean; // the server may already have it, so it can't be edited
   morning: OfflineTask | null;
   afternoon: OfflineTask | null;
 }
@@ -56,6 +58,18 @@ const read = async <T,>(key: string, fallback: T): Promise<T> => {
     return fallback;
   }
 };
+
+// Changes to the finished shifts run one at a time, so a replacement and an
+// upload can't overwrite each other
+let doneQueue: Promise<unknown> = Promise.resolve();
+const withDoneLock = <T,>(task: () => Promise<T>): Promise<T> => {
+  const run = doneQueue.then(task, task);
+  doneQueue = run.catch(() => {});
+  return run;
+};
+
+const writeDone = (shifts: OfflineShift[]) =>
+  AsyncStorage.setItem(DONE_KEY, JSON.stringify(shifts));
 
 export const getActiveShift = () => read<OfflineShift | null>(ACTIVE_KEY, null);
 export const getOfflineShifts = () => read<OfflineShift[]>(DONE_KEY, []);
@@ -134,10 +148,65 @@ export const finishOfflineShift = async (c: {
   s.auto_closed = Boolean(c.auto);
   s.time_out_image = c.image ? await persistFile(c.image) : null;
 
-  const done = await getOfflineShifts();
-  done.push(s);
-  await AsyncStorage.setItem(DONE_KEY, JSON.stringify(done));
+  await withDoneLock(async () => {
+    await writeDone([...(await getOfflineShifts()), s]);
+  });
   await AsyncStorage.removeItem(ACTIVE_KEY);
+  emit();
+};
+
+const isToday = (iso: string) =>
+  new Date(iso).toDateString() === new Date().toDateString();
+
+const latestToday = (done: OfflineShift[]) =>
+  done
+    .filter(s => isToday(s.time_in))
+    .sort((a, b) => Date.parse(a.time_in) - Date.parse(b.time_in))
+    .pop() ?? null;
+
+const canEditTimeOut = (s: OfflineShift) =>
+  Boolean(s.time_out) &&
+  !s.auto_closed && // auto-closed shifts are never editable
+  !s.upload_attempted &&
+  // Closed while still on break: replacing would count the break as work
+  !(s.break_out && !s.break_in);
+
+/** Today's finished shift on this device, if its time out can still be replaced. */
+export const findReplaceableShift = (done: OfflineShift[]) => {
+  const s = latestToday(done);
+  return s && canEditTimeOut(s) ? s : null;
+};
+
+export const replaceOfflineTimeOut = async (c: {
+  id: string;
+  timestamp: string;
+  image: string | null;
+}) => {
+  if (!c.image) throw new Error('A photo is required to time out.');
+  const photo = await persistFile(c.image);
+  let oldPhoto: string | null | undefined;
+
+  try {
+    await withDoneLock(async () => {
+      const done = await getOfflineShifts();
+      // Checked again here, in case it changed while the camera was open
+      const s = findReplaceableShift(done);
+      if (!s || s.id !== c.id)
+        throw new Error("This time out can't be changed anymore.");
+      if (Date.parse(c.timestamp) <= Date.parse(s.time_out as string))
+        throw new Error('A newer time out is already saved.');
+
+      oldPhoto = s.time_out_image;
+      s.time_out = c.timestamp;
+      s.time_out_image = photo;
+      await writeDone(done);
+    });
+  } catch (e) {
+    removeFile(photo);
+    throw e;
+  }
+
+  removeFile(oldPhoto);
   emit();
 };
 
@@ -191,12 +260,11 @@ export const autoCloseOfflineShiftIfDue = async (
 };
 
 export const deleteOfflineShift = async (id: string) => {
-  const done = await getOfflineShifts();
-  const target = done.find(s => s.id === id);
-  await AsyncStorage.setItem(
-    DONE_KEY,
-    JSON.stringify(done.filter(s => s.id !== id)),
-  );
+  const target = await withDoneLock(async () => {
+    const done = await getOfflineShifts();
+    await writeDone(done.filter(s => s.id !== id));
+    return done.find(s => s.id === id);
+  });
   if (target) {
     removeFile(target.time_in_image);
     removeFile(target.time_out_image);
@@ -207,8 +275,50 @@ export const deleteOfflineShift = async (id: string) => {
   emit();
 };
 
+// Sets or clears the "may already be on the server" mark. Returns the saved shift
+// as it was before the change, or null if it is no longer on this device.
+const setUploadAttempted = async (id: string, value: boolean) => {
+  const before = await withDoneLock(async () => {
+    const done = await getOfflineShifts();
+    const s = done.find(x => x.id === id);
+    if (!s) return null;
+    const copy = { ...s };
+    s.upload_attempted = value;
+    await writeDone(done);
+    return copy;
+  });
+  emit();
+  return before;
+};
+
+const uploading = new Set<string>();
+
 // Upload one shift. Resolves on success, throws the axios error otherwise.
-export const uploadOfflineShift = async (s: OfflineShift) => {
+export const uploadOfflineShift = async (shift: OfflineShift) => {
+  // With no connection nothing is sent, so the shift stays editable
+  const net = await NetInfo.fetch();
+  if (net.isConnected === false || net.isInternetReachable === false) {
+    throw new Error('No connection to the server.');
+  }
+  if (uploading.has(shift.id)) {
+    throw Object.assign(new Error('This shift is already uploading.'), {
+      code: 'BUSY',
+    });
+  }
+  uploading.add(shift.id);
+  try {
+    return await sendOfflineShift(shift.id);
+  } finally {
+    uploading.delete(shift.id);
+  }
+};
+
+const sendOfflineShift = async (id: string) => {
+  // Marked before sending, in case the app closes or the reply gets lost. This
+  // also reads the saved copy, because the caller's copy may have an old time out.
+  const s = await setUploadAttempted(id, true);
+  if (!s) return { message: 'Already uploaded.' };
+
   const f = new FormData();
   f.append('time_in', s.time_in);
   f.append('time_out', s.time_out as string);
@@ -251,6 +361,12 @@ export const uploadOfflineShift = async (s: OfflineShift) => {
       await deleteOfflineShift(s.id);
       return { message: 'Already uploaded.' };
     }
+    // The server clearly rejected it, so it was not saved and can be edited again.
+    // Not after an earlier attempt with no clear answer, which may have saved it.
+    const code = e?.response?.status;
+    if (code >= 400 && code < 500 && code !== 408 && !s.upload_attempted) {
+      await setUploadAttempted(s.id, false);
+    }
     throw e;
   }
 };
@@ -265,6 +381,7 @@ export const uploadAllOfflineShifts = async () => {
       await uploadOfflineShift(s);
       uploaded++;
     } catch (e: any) {
+      if (e?.code === 'BUSY') continue;
       if (!e?.response) {
         failed.push({ shift: s, message: 'No connection to the server.' });
         break;

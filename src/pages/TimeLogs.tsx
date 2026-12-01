@@ -49,6 +49,9 @@ import {
   startOfflineShift,
   recordOfflineBreak,
   finishOfflineShift,
+  getOfflineShifts,
+  findReplaceableShift,
+  replaceOfflineTimeOut,
 } from '../util/offlineShift';
 
 import StatusBadge from '../components/timelogs/StatusBadge';
@@ -91,12 +94,6 @@ function timeTodayFrom(value?: string | null): Date | null {
   return d;
 }
 
-// True while the current time is still before the given scheduled time today
-function isBeforeScheduled(value?: string | null): boolean {
-  const at = timeTodayFrom(value);
-  return at ? Date.now() < at.getTime() : false;
-}
-
 const MISSED_SHIFT_MESSAGE = 'Shift ended. You did not time in today.';
 
 export default function TimeLogs() {
@@ -114,8 +111,8 @@ export default function TimeLogs() {
   );
   const lastCameraMode = useRef<'punch_in' | 'punch_out'>('punch_in');
   const [taskNoteModalVisible, setTaskNoteModalVisible] = useState(false);
-  const [confirmBreakAction, setConfirmBreakAction] = useState<
-    'break_out' | 'break_in' | null
+  const [confirmAction, setConfirmAction] = useState<
+    'break_out' | 'break_in' | 'punch_out' | null
   >(null);
   const [absenceModalVisible, setAbsenceModalVisible] = useState(false);
   // Drives the "Verifying your face..." overlay shown after the camera closes
@@ -143,6 +140,9 @@ export default function TimeLogs() {
 
   const isClockedIn = Boolean(
     serverStatus?.open_log && !serverStatus.open_log.time_out,
+  );
+  const serverAllowsReplace = Boolean(
+    (serverStatus as any)?.can_replace_time_out,
   );
   const { userLocation, locationError, setUserLocation } =
     useLiveLocation(isClockedIn);
@@ -250,25 +250,39 @@ export default function TimeLogs() {
       return;
     }
 
-    const sched = dashboard?.progress?.schedule;
-
-    if (action === 'break_out' && isBeforeScheduled(sched?.break_out)) {
-      closeModals();
-      showToast(`Time out for break opens at ${sched?.break_out}.`, 'error');
-      return;
-    }
-
-    if (action === 'time_out' && isBeforeScheduled(sched?.time_out)) {
-      closeModals();
-      showToast(`Time out opens at ${sched?.time_out}.`, 'error');
-      return;
-    }
-
     const timestamp = new Date().toISOString();
     const net = await NetInfo.fetch();
     // No connection, or connected with no real internet (e.g. Wi-Fi without data)
     const offline = !net.isConnected || net.isInternetReachable === false;
     const local = await getActiveShift(); // a shift started offline stays offline until time out
+
+    // Update Time Out for a finished shift that is still waiting on this device
+    if (action === 'time_out' && !local && !serverStatus?.open_log) {
+      const pending = await getOfflineShifts();
+      const today = new Date().toDateString();
+      if (pending.some(x => new Date(x.time_in).toDateString() === today)) {
+        const target = findReplaceableShift(pending);
+        try {
+          if (!target) {
+            throw new Error("This time out can't be changed anymore.");
+          }
+          await replaceOfflineTimeOut({
+            id: target.id,
+            timestamp,
+            image: imageUri,
+          });
+          showToast(
+            'Time out updated on this device. Upload it from Reports when you have internet.',
+            'info',
+          );
+        } catch (e: any) {
+          showToast(e?.message ?? 'Could not save offline.', 'error');
+        } finally {
+          closeModals();
+        }
+        return;
+      }
+    }
 
     if (offline || local) {
       if (!local && action !== 'time_in') {
@@ -318,22 +332,35 @@ export default function TimeLogs() {
   const handleActionPress = (
     action: 'break_out' | 'break_in' | 'punch_out',
   ) => {
-    // Final time out: face check. Outside the geofence it asks for a task
-    // note first, then opens the camera.
-    if (action === 'punch_out') {
+    // Break in only asks when outside the geofence. Break out and time out
+    // always ask first, so one accidental tap records nothing.
+    if (action === 'break_in' && isInGeofence) {
+      handlePunch(null, action);
+      return;
+    }
+    setConfirmAction(action);
+  };
+
+  const onConfirmAction = () => {
+    const action = confirmAction;
+    setConfirmAction(null);
+    if (!action) return;
+
+    if (action !== 'punch_out') {
+      handlePunch(null, action);
+      return;
+    }
+
+    // Final time out: face check. Outside the geofence it asks for a task note
+    // first, then opens the camera. The delay lets this modal finish closing,
+    // because iOS can't open another one while it is still animating out.
+    setTimeout(() => {
       if (!isInGeofence) {
         setTaskNoteModalVisible(true);
       } else {
         setCameraMode('punch_out');
       }
-      return;
-    }
-
-    if (!isInGeofence) {
-      setConfirmBreakAction(action);
-      return;
-    }
-    handlePunch(null, action);
+    }, 350);
   };
 
   // Time in and time out both use the camera.
@@ -409,15 +436,6 @@ export default function TimeLogs() {
   const schedule = dashboard?.progress?.schedule;
   const isScheduleSet = Boolean(schedule?.time_in && schedule?.time_out);
 
-  const breakOutAt = timeTodayFrom(schedule?.break_out);
-  const timeOutAt = timeTodayFrom(schedule?.time_out);
-
-  // Uses the ticking `now` so the button unlocks without leaving the screen
-  const breakOutTooEarly =
-    Boolean(breakOutAt) && now.getTime() < breakOutAt!.getTime();
-  const timeOutTooEarly =
-    Boolean(timeOutAt) && now.getTime() < timeOutAt!.getTime();
-
   let isInternshipStarted = true;
   if (schedule?.start_date) {
     const startNow = new Date();
@@ -457,10 +475,8 @@ export default function TimeLogs() {
       label: 'Time Out',
       period: 'morning',
       icon: Sunrise, // morning indicator
-      disabled: breakOutTooEarly,
-      hint: breakOutTooEarly
-        ? `Opens at ${schedule?.break_out}`
-        : !isInGeofence
+      disabled: false,
+      hint: !isInGeofence
         ? 'Fieldwork mode (Time out allowed)'
         : 'Tap to time out (morning)',
       onPress: () => handleActionPress('break_out'),
@@ -480,10 +496,8 @@ export default function TimeLogs() {
     punch_out: {
       label: 'Time Out',
       icon: LogOut,
-      disabled: timeOutTooEarly,
-      hint: timeOutTooEarly
-        ? `Opens at ${schedule?.time_out}`
-        : !isInGeofence
+      disabled: false,
+      hint: !isInGeofence
         ? 'Fieldwork mode (Note + face check required)'
         : 'Tap to time out (face check)',
       onPress: () => handleActionPress('punch_out'),
@@ -582,9 +596,41 @@ export default function TimeLogs() {
 
   const missedShift = getMissedShift();
 
-  const basePunch = punchConfig[punchPhase];
+  // Update Time Out. Either a finished shift still on this device, or a time out
+  // on the server that it allows replacing. Never an auto-closed one.
+  const offlineReplaceable =
+    !activeShift && !serverStatus?.open_log
+      ? findReplaceableShift(doneShifts)
+      : null;
+  const canReplaceOnline =
+    serverAllowsReplace &&
+    !activeShift &&
+    !finishedOfflineToday &&
+    !status.open_log;
+  const canReplaceTimeOut = Boolean(offlineReplaceable) || canReplaceOnline;
+  const lastTimeOut =
+    offlineReplaceable?.time_out ??
+    status.today_segments?.[status.today_segments.length - 1]?.time_out;
+
+  // The server one needs a connection. The one on this device doesn't.
+  const needsConnection = !offlineReplaceable && !isOnline;
+
+  const replaceTimeOutPunch = {
+    ...punchConfig.punch_out,
+    label: 'Update Time Out',
+    disabled: needsConnection,
+    hint: needsConnection
+      ? 'Reconnect to update your time out'
+      : `Timed out at ${formatLogTime(lastTimeOut)}. Tap to update${
+          isInGeofence ? ' (face check)' : ' (note + face check)'
+        }`,
+  };
+
+  const basePunch = canReplaceTimeOut
+    ? replaceTimeOutPunch
+    : punchConfig[punchPhase];
   const punch =
-    missedShift && punchPhase === 'punch_in'
+    missedShift && punchPhase === 'punch_in' && !canReplaceTimeOut
       ? {
           ...basePunch,
           disabled: true,
@@ -607,6 +653,46 @@ export default function TimeLogs() {
     }
     setAbsenceModalVisible(true);
   };
+
+  // ---- Confirmation text ----
+  const outsideNote = isInGeofence
+    ? ''
+    : ' You are outside the office geofence, but this will still be recorded.';
+
+  let confirmText = { title: '', message: '', label: 'Confirm' };
+  if (confirmAction === 'break_out') {
+    confirmText = {
+      title: 'Time out for break?',
+      message: `This records your morning time out. You can only do this once for this shift, and Update Time Out can't undo it.${outsideNote}`,
+      label: 'Time Out',
+    };
+  } else if (confirmAction === 'break_in') {
+    confirmText = {
+      title: 'Outside Geofence',
+      message:
+        'You are currently outside the office geofence. Since this is just a break, your log will still be recorded.',
+      label: 'Proceed',
+    };
+  } else if (confirmAction === 'punch_out') {
+    confirmText = canReplaceTimeOut
+      ? {
+          title: 'Update your time out?',
+          message: `You timed out at ${formatLogTime(lastTimeOut)}. ${
+            offlineReplaceable
+              ? 'Your saved time out and photo on this device will be updated. Your face is checked when the shift uploads.'
+              : 'After the face check, your time out will be updated and your hours recalculated.'
+          }`,
+          label: 'Update',
+        }
+      : {
+          title: 'Time out for the day?',
+          message:
+            activeShift || !isOnline
+              ? 'This ends your shift. You can update this time out later today, until you start uploading the shift.'
+              : 'This ends your shift. A face check comes next.',
+          label: 'Time Out',
+        };
+  }
 
   if (cameraMode) lastCameraMode.current = cameraMode;
   const isTimeOutCamera =
@@ -973,17 +1059,14 @@ export default function TimeLogs() {
       />
 
       <ConfirmModal
-        visible={!isLocked && confirmBreakAction !== null}
-        title="Outside Geofence"
-        message="You are currently outside the office geofence. Since this is just a break, your log will still be recorded."
-        confirmLabel="Proceed"
+        visible={!isLocked && confirmAction !== null}
+        title={confirmText.title}
+        message={confirmText.message}
+        confirmLabel={confirmText.label}
         cancelLabel="Cancel"
         themeColor={themeColor}
-        onCancel={() => setConfirmBreakAction(null)}
-        onConfirm={() => {
-          if (confirmBreakAction) handlePunch(null, confirmBreakAction);
-          setConfirmBreakAction(null);
-        }}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={onConfirmAction}
       />
 
       <FileAbsenceModal

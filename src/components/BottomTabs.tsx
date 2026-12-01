@@ -15,7 +15,6 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withSpring,
-  withTiming,
 } from 'react-native-reanimated';
 
 import Home from '../pages/Home';
@@ -49,6 +48,7 @@ const ICONS: Record<
   Reports: BarChart2,
 };
 
+// Not shown on screen; read aloud by screen readers
 const LABELS: Record<string, string> = {
   Home: 'Home',
   Profile: 'Profile',
@@ -141,7 +141,7 @@ function CustomTabBar({ state, navigation }: BottomTabBarProps) {
           <TabBarButton
             key={route.key}
             isFocused={isFocused}
-            label={label}
+            accessibilityLabel={label}
             Icon={Icon}
             themeColor={themeColor}
             badgeCount={isDocs ? pendingDocsCount : 0}
@@ -166,7 +166,7 @@ function CustomTabBar({ state, navigation }: BottomTabBarProps) {
 
 function TabBarButton({
   isFocused,
-  label,
+  accessibilityLabel,
   Icon,
   themeColor,
   badgeCount = 0,
@@ -174,7 +174,7 @@ function TabBarButton({
   onPress,
 }: {
   isFocused: boolean;
-  label: string;
+  accessibilityLabel: string;
   Icon: React.ComponentType<{
     color: string;
     size: number;
@@ -198,13 +198,12 @@ function TabBarButton({
     transform: [{ scale: scale.value }],
   }));
 
-  const labelStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(isFocused ? 1 : 0.7, { duration: 150 }),
-  }));
-
   return (
     <Pressable
       onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ selected: isFocused }}
       className="z-10 flex-1 items-center justify-center"
     >
       <Animated.View style={iconStyle}>
@@ -260,12 +259,6 @@ function TabBarButton({
           />
         ) : null}
       </Animated.View>
-      <Animated.Text
-        style={[labelStyle, { color: isFocused ? themeColor : INACTIVE_COLOR }]}
-        className="mt-1 text-[11px] font-semibold"
-      >
-        {label}
-      </Animated.Text>
     </Pressable>
   );
 }

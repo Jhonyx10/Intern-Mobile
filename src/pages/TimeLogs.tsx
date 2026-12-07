@@ -183,15 +183,17 @@ export default function TimeLogs() {
   const openLogId: number | null = status?.open_log?.id ?? null;
   const { data: taskChecker } = useTaskChecker(openLogId);
 
-  const geofencePolygon = dashboard?.company?.geofence_polygon;
-  const polygonCoords = geofencePolygon?.coordinates?.[0];
-  const isGeofenceActive = !!polygonCoords;
-  // Offline: Mapbox can't give a location, so the geofence check is skipped
-  const isInGeofence =
-    !isOnline ||
-    (isGeofenceActive && userLocation
-      ? isPointInPolygon(userLocation, polygonCoords)
-      : !isGeofenceActive);
+const geofencePolygon = dashboard?.company?.geofence_polygon;
+const polygonCoords = geofencePolygon?.coordinates?.[0];
+const isGeofenceActive =
+  Array.isArray(polygonCoords) && polygonCoords.length >= 3;
+
+// Geofence check is disabled when offline or when no polygon is configured
+const isInGeofence = !isOnline
+  ? true
+  : isGeofenceActive
+  ? Boolean(userLocation && isPointInPolygon(userLocation, polygonCoords))
+  : true;
 
   const closeModals = () => {
     setCameraMode(null);
@@ -459,7 +461,9 @@ export default function TimeLogs() {
     punchInHint = 'Enroll your face first';
   } else if (isOnline && !isInGeofence) {
     punchInDisabled = true;
-    punchInHint = 'Outside of Geofence';
+    punchInHint = userLocation
+      ? 'Outside of Geofence'
+      : 'Waiting for your current location...';
   }
 
   const punchConfig: Record<PunchPhase, any> = {

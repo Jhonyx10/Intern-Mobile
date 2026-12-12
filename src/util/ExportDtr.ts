@@ -45,12 +45,14 @@ function scheduleClock(t?: string | null): string {
   return `${Number(m[1]) % 12 || 12}:${m[2]}`;
 }
 
-// Same as scheduleClock but with AM/PM, for the CSV: "08:00" -> "8:00 AM", "17:30" -> "5:30 PM"
-function scheduleClock12(t?: string | null): string {
-  const m = t?.match(/^(\d{1,2}):(\d{2})/);
+// Same as scheduleClock but with AM/PM, for the CSV: "08:00" -> "8:00 AM", "17:30" -> "5:30 PM".
+// The dashboard already sends "05:30 PM", so an existing AM/PM is kept.
+export function scheduleClock12(t?: string | null): string {
+  const m = t?.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp][Mm])?/);
   if (!m) return '';
   const h = Number(m[1]);
-  return `${h % 12 || 12}:${m[2]} ${h < 12 ? 'AM' : 'PM'}`;
+  const period = m[3] ? m[3].toUpperCase() : h < 12 ? 'AM' : 'PM';
+  return `${h % 12 || 12}:${m[2]} ${period}`;
 }
 
 function groupByMonth(logs: any[]): Map<string, any[]> {
@@ -153,17 +155,25 @@ function drawCopy(
   x: number,
   ctx: {
     name: string;
+    /** Empty or missing leaves a blank line to write on (templates) */
+    studentNumber?: string;
     company: string;
+    /** Course and section, e.g. "CIT · BSIT-4A". Printed beside the student number. */
+    scope?: string;
+    /** Empty string leaves "For the month of" blank (templates) */
     monthLabel: string;
     year: number;
     official: string;
     rows: Cell[][];
     underTotal: number;
     workedTotal: number;
+    /** Blank template: prints no totals, leaves them for handwriting */
+    blank?: boolean;
   },
 ) {
   const w = COPY_WIDTH;
   const mid = x + w / 2;
+  const blank = !!ctx.blank;
   doc.setTextColor(0);
   doc.setDrawColor(0);
   doc.setLineWidth(0.2);
@@ -175,18 +185,48 @@ function drawCopy(
 
   // Name on a line
   doc.setFontSize(9);
-  doc.text(ctx.name, mid, 25, { align: 'center', maxWidth: w - 10 });
-  doc.line(x + 4, 26.5, x + w - 4, 26.5);
+  if (ctx.name) doc.text(ctx.name, mid, 21.5, { align: 'center', maxWidth: w - 10 });
+  doc.line(x + 4, 23, x + w - 4, 23);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
-  doc.text('(Name)', mid, 30, { align: 'center' });
+  doc.text('(Name)', mid, 26, { align: 'center' });
+
+  // Student number, with the course / section beside it on the same line
+  doc.setFontSize(8);
+  doc.text('Student No.', x + 4, 30.8);
+  doc.line(x + 22, 31.3, x + w - 4, 31.3);
+
+  let numW = 0;
+  if (ctx.studentNumber) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text(ctx.studentNumber, x + 23, 30.4);
+    numW = doc.getTextWidth(ctx.studentNumber);
+    doc.setFont('helvetica', 'normal');
+  }
+
+  if (ctx.scope) {
+    doc.setFont('helvetica', 'bold');
+    let size = 7.5;
+    doc.setFontSize(size);
+    // Shrink if it would run into the student number
+    const room = x + w - 5 - (x + 23 + numW + 3);
+    while (size > 5 && doc.getTextWidth(ctx.scope) > room) {
+      size -= 0.5;
+      doc.setFontSize(size);
+    }
+    doc.text(ctx.scope, x + w - 5, 30.4, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+  }
 
   // For the month of
   doc.setFontSize(8);
   doc.text('For the month of', x + 4, 37);
   doc.line(x + 27, 37.5, x + w - 4, 37.5);
-  doc.setFont('helvetica', 'bold');
-  doc.text(`${ctx.monthLabel} ${ctx.year}`, x + 28, 36.6);
+  if (ctx.monthLabel) {
+    doc.setFont('helvetica', 'bold');
+    doc.text(`${ctx.monthLabel} ${ctx.year}`, x + 28, 36.6);
+  }
 
   // Company
   doc.setFont('helvetica', 'normal');
@@ -239,9 +279,9 @@ function drawCopy(
     foot: [
       [
         { content: 'Total', colSpan: 5, styles: { halign: 'left' } },
-        String(Math.floor(ctx.underTotal / 60)),
-        String(ctx.underTotal % 60),
-        formatDuration(ctx.workedTotal),
+        blank ? '' : String(Math.floor(ctx.underTotal / 60)),
+        blank ? '' : String(ctx.underTotal % 60),
+        blank ? '' : formatDuration(ctx.workedTotal),
       ],
     ],
     showFoot: 'lastPage',
@@ -277,7 +317,12 @@ function drawCopy(
   // Total time rendered this month, in exact hours and minutes
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
-  doc.text(`Total time rendered: ${formatDuration(ctx.workedTotal)}`, x, y);
+  if (blank) {
+    doc.text('Total time rendered:', x, y);
+    doc.line(x + 29, y + 0.5, x + 70, y + 0.5);
+  } else {
+    doc.text(`Total time rendered: ${formatDuration(ctx.workedTotal)}`, x, y);
+  }
 
   // Certification
   y += 6;
@@ -305,6 +350,11 @@ function drawCopy(
 /* ── Public API ───────────────────────────────────────────────── */
 export type DtrStudent = {
   name: string;
+  studentNumber?: string | null;
+  /** Plain text or an object like { code, name } */
+  course?: unknown;
+  /** Plain text or an object like { name } */
+  section?: unknown;
   company: string;
   /** "HH:mm" strings from the company schedule */
   scheduleIn?: string | null;
@@ -321,6 +371,25 @@ const normalize = (logs: any[]) =>
       l.duration_minutes ??
       (l.duration_hours != null ? Math.round(Number(l.duration_hours) * 60) : undefined),
   }));
+
+/** Accepts a plain string or a related object ({ code, name, ... }) and returns text. */
+function asText(v: unknown, keys: string[]): string | null {
+  if (typeof v === 'string') return v || null;
+  if (v && typeof v === 'object') {
+    for (const k of keys) {
+      const val = (v as Record<string, unknown>)[k];
+      if (typeof val === 'string' && val) return val;
+    }
+  }
+  return null;
+}
+
+/** "CIT · BSIT-4A", or just one of them, or an empty string. */
+function scopeOf(student: DtrStudent): string {
+  return [asText(student.course, ['code', 'name']), asText(student.section, ['name'])]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 /* ── delivery: save + open/share ──────────────────────────────── */
 async function deliver(fileName: string, data: string, encoding: 'base64' | 'utf8', mime: string) {
@@ -340,6 +409,9 @@ async function deliver(fileName: string, data: string, encoding: 'base64' | 'utf
     ReactNativeBlobUtil.ios.presentOptionsMenu(path);
   }
 }
+
+const csvLine = (r: Cell[]) =>
+  r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',');
 
 /* ── PDF ──────────────────────────────────────────────────────── */
 export async function exportDtrPdf(
@@ -367,7 +439,9 @@ export async function exportDtrPdf(
     const { rows, underTotal, workedTotal } = buildRows(grouped.get(key) ?? [], requiredMinutes);
     drawCopy(doc, (215.9 - COPY_WIDTH) / 2, {
       name: student.name,
+      studentNumber: student.studentNumber ?? '',
       company: student.company,
+      scope: scopeOf(student),
       monthLabel: MONTHS[month - 1],
       year,
       official,
@@ -394,9 +468,7 @@ export async function exportDtrCsv(
   // Title block, blank line, then the table
   const lines: Cell[][] = [['DAILY TIME RECORD'], ...info, [], headers, ...rows];
 
-  const csv = lines
-    .map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(','))
-    .join('\r\n');
+  const csv = lines.map(csvLine).join('\r\n');
 
   // BOM so Excel opens it as UTF-8 (keeps "ñ" and other accents intact)
   await deliver(`${baseName(student)}${fileSuffix(range)}.csv`, '\uFEFF' + csv, 'utf8', 'text/csv');
@@ -494,4 +566,98 @@ function buildTable(
   ]);
 
   return { info, headers, rows };
+}
+
+/* ── Blank templates ──────────────────────────────────────────────
+ * For when the supervisor doesn't use the system. Company and official hours
+ * are prefilled; name, student number, month and times are left blank to be
+ * written in by hand. Same files as the web templates.
+ */
+
+export type DtrTemplateCompany = {
+  name: string;
+  /** "HH:mm" or "HH:mm:ss" from the company schedule */
+  scheduleIn?: string | null;
+  scheduleOut?: string | null;
+};
+
+const templateFileBase = (company: DtrTemplateCompany) =>
+  `${company.name.trim().replace(/[^\w-]+/g, '_') || 'Company'}_DTR_Template`;
+
+/** Blank Form 48 PDF with the company and official hours filled in. */
+export async function exportDtrTemplatePdf(company: DtrTemplateCompany) {
+  const doc = new jsPDF({ unit: 'mm', format: 'letter', orientation: 'portrait' });
+
+  const tIn = scheduleClock(company.scheduleIn);
+  const tOut = scheduleClock(company.scheduleOut);
+
+  const rows: Cell[][] = Array.from({ length: 31 }, (_, i) => [i + 1, '', '', '', '', '', '', '']);
+
+  drawCopy(doc, (215.9 - COPY_WIDTH) / 2, {
+    name: '',
+    company: company.name,
+    monthLabel: '',
+    year: 0,
+    official: tIn && tOut ? `${tIn} - ${tOut}` : '',
+    rows,
+    underTotal: 0,
+    workedTotal: 0,
+    blank: true,
+  });
+
+  const base64 = doc.output('datauristring').split(',')[1];
+  await deliver(`${templateFileBase(company)}.pdf`, base64, 'base64', 'application/pdf');
+}
+
+/** Days per weekly template (Monday to Saturday); unused days stay blank. */
+const WEEKLY_TEMPLATE_DAYS = 6;
+
+/**
+ * Blank weekly report CSV, in the layout the attendance import reads as a weekly
+ * report: each day is a Morning row and an Afternoon row with Date, Session,
+ * Time In, Time Out, Accomplishments and Attachments.
+ */
+export async function exportDtrTemplateCsv(company: DtrTemplateCompany) {
+  const tIn = scheduleClock12(company.scheduleIn);
+  const tOut = scheduleClock12(company.scheduleOut);
+  const schedule = tIn && tOut ? `${tIn} - ${tOut}` : 'Not set';
+
+  const dayRows: Cell[][] = Array.from({ length: WEEKLY_TEMPLATE_DAYS }, () => [
+    ['', 'Morning', '', '', '', ''],
+    ['', 'Afternoon', '', '', '', ''],
+  ]).flat();
+
+  const lines: Cell[][] = [
+    ['WEEKLY REPORT'],
+    ['Name', ''],
+    ['Student Number', ''],
+    ['Company', company.name],
+    ['Scheduled Time', schedule],
+    ['Week No.', ''],
+    [],
+    // The importer reads past these lines. Don't start one with "Student Number:" or
+    // "Company:", or it will be read as the actual value.
+    ['HOW TO FILL IN (type in the empty cells; do not rename or move the labels and column titles)'],
+    ['1. Student Number - beside the label above, exactly as recorded in the system (e.g. 2024-1-05820)'],
+    ['2. Date - write it on the Morning row of each day (e.g. 09/28/2026); the Afternoon row below it is the same day'],
+    ['3. Times - include AM or PM (e.g. 8:00 AM and 12:00 PM) or use 24-hour time (08:00 and 12:00)'],
+    ['4. Each session needs both Time In and Time Out. The Afternoon must start after the Morning ends'],
+    ['5. Half day - fill in only the Morning or only the Afternoon row'],
+    ['6. Days not worked - leave the whole Morning and Afternoon rows blank'],
+    ['7. Accomplishments - what you did in that session (Morning and Afternoon together up to 1000 characters)'],
+    ['8. Photos - put each picture in the Attachments cell of its row (Insert > Pictures > Place over Cells)'],
+    ['9. Save as Excel Workbook (.xlsx) if you added photos; a CSV cannot keep pictures. Without photos, CSV is fine'],
+    ['10. Do not add totals or signatures below the table'],
+    [],
+    ['Date', 'Session', 'Time In', 'Time Out', 'Accomplishments', 'Attachments'],
+    ...dayRows,
+  ];
+
+  // BOM so Excel opens it as UTF-8 (keeps "ñ" and other accents intact)
+  await deliver(
+    `${templateFileBase(company)}.csv`,
+    '\uFEFF' + lines.map(csvLine).join('\r\n'),
+    'utf8',
+    'text/csv',
+  );
 }

@@ -55,7 +55,14 @@ import {
 } from '../util/timeLogReportPdf';
 
 // DTR export (PDF + CSV) used by the export modal
-import { exportDtrPdf, exportDtrCsv, DtrStudent } from '../util/ExportDtr';
+import {
+  exportDtrPdf,
+  exportDtrCsv,
+  exportDtrTemplatePdf,
+  exportDtrTemplateCsv,
+  scheduleClock12,
+  DtrStudent,
+} from '../util/ExportDtr';
 import { DateRange } from '../util/dtrRange';
 
 type CustomRange = { start: string; end: string };
@@ -567,6 +574,41 @@ export default function Reports() {
     }
   };
 
+  // Company and official hours are prefilled on the blank template
+  const templateCompany = dashboard?.company?.name ?? '';
+  const templateIn = scheduleClock12(dashboard?.progress?.schedule?.time_in);
+  const templateOut = scheduleClock12(dashboard?.progress?.schedule?.time_out);
+  const templateHours =
+    templateIn && templateOut ? `${templateIn} - ${templateOut}` : '';
+
+  // Blank DTR (PDF) or blank weekly report (CSV), to fill in by hand
+  const handleExportTemplate = async (type: 'pdf' | 'csv') => {
+    try {
+      setIsExportingDtr(true);
+
+      const company = {
+        name: templateCompany,
+        scheduleIn: dashboard?.progress?.schedule?.time_in,
+        scheduleOut: dashboard?.progress?.schedule?.time_out,
+      };
+
+      if (type === 'pdf') await exportDtrTemplatePdf(company);
+      else await exportDtrTemplateCsv(company);
+
+      setExportModalOpen(false);
+    } catch (e: any) {
+      console.error('DTR Template Error:', e);
+      setExportModalOpen(false);
+      setInfoModal({
+        visible: true,
+        title: 'Export Failed',
+        message: e?.message ?? 'There was an error generating the template.',
+      });
+    } finally {
+      setIsExportingDtr(false);
+    }
+  };
+
   // ---- Calendar view ----
 
   const markedDates: any = {};
@@ -1041,6 +1083,9 @@ export default function Reports() {
         visible={exportModalOpen}
         onClose={() => setExportModalOpen(false)}
         onExport={handleExportDtr}
+        onExportTemplate={handleExportTemplate}
+        templateCompany={templateCompany}
+        templateHours={templateHours}
         isExporting={isExportingDtr}
         themeColor={themeColor}
       />

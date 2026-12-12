@@ -8,6 +8,7 @@ import {
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
 import Animated, {
   FadeInUp,
   LinearTransition,
@@ -35,14 +36,23 @@ import {
   useDocuments,
   useCancelSubmission,
   downloadDocumentFile,
+  openFile,
 } from '../util/queries/documents';
 import { useToast } from '../components/ToastProvider';
 import { PAGE_BG, LINE, INK, MUTED, Panel } from '../components/ScreenKit';
 import ScreenHeader from '../components/ScreenHeader';
 import InternshipCompletedCard from '../components/InternshipCompletedCard';
 import { useDashboard } from '../util/queries/dashboard';
-
-const MAX_FILE_BYTES = 10 * 1024 * 1024; // matches the server's 10 MB limit
+import {
+  useUploadRules,
+  pickerTypesFor,
+  checkFile,
+  isUploadRuleError,
+  uploadErrorMessage,
+  formatTypes,
+  type UploadProblem,
+} from '../util/queries/generalSettings';
+import UploadRulesErrorModal from '../components/modal/UploadRulesErrorModal';
 
 function withAlpha(hex: string, alpha: string) {
   return `${hex}${alpha}`;
@@ -74,6 +84,7 @@ export type DocumentItem = {
   needs_action?: boolean;
   due_state?: DueState | null;
   due_date?: string | null;
+  accepted_file_types?: string;
 };
 
 type SelectedDoc = {
@@ -438,6 +449,16 @@ function buildSubmissions(doc: DocumentItem): Submission[] {
   return list;
 }
 
+const REQUIREMENT_EXTS: Record<string, string[]> = {
+  pdf: ['pdf'],
+  word: ['doc', 'docx'],
+  csv: ['csv'],
+  pdf_and_word: ['pdf', 'doc', 'docx'],
+  any: ['pdf', 'doc', 'docx', 'csv'],
+};
+
+const isPdf = (name?: string | null) => !!name?.toLowerCase().endsWith('.pdf');
+
 // Documents that still need action float to the top
 const urgencyFirst = (a: DocumentItem, b: DocumentItem) =>
   Number(!!getActionMeta(b)) - Number(!!getActionMeta(a));
@@ -446,6 +467,8 @@ export const Documents = () => {
   const { data: userData } = useUser();
   const themeColor = userData?.settings?.theme_color || '#1D4ED8';
   const { showToast } = useToast();
+  const navigation = useNavigation<any>();
+  const { rules, isFallback } = useUploadRules();
   const { data: fetchedDocs } = useDocuments();
   const { data: dashboard } = useDashboard();
   const isCompleted = Boolean((dashboard as any)?.is_completed);
@@ -499,6 +522,9 @@ export const Documents = () => {
     null,
   );
   const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // A file that breaks the upload rules (checked here or rejected by the server)
+  const [ruleError, setRuleError] = useState<UploadProblem | null>(null);
 
   // Cancel an under-review submission
   const [cancelTarget, setCancelTarget] = useState<DocumentItem | null>(null);
@@ -578,24 +604,45 @@ export const Documents = () => {
     if (isCompleted) return;
 
     try {
+      const accepted =
+        allDocs.find(d => d.id === id)?.accepted_file_types ?? 'pdf';
+
+      // A file must satisfy both this requirement and the system-wide rules.
+      // If the rules couldn't be loaded, the server does the system-wide check.
+      const required = REQUIREMENT_EXTS[accepted] ?? ['pdf'];
+      const allowed = isFallback
+        ? required
+        : required.filter(e => rules.allowed_file_types.includes(e));
+
+      if (allowed.length === 0) {
+        setRuleError({
+          title: 'File Type Not Allowed',
+          message: `This requirement needs ${formatTypes(
+            required,
+          )}, which the system settings don't currently allow. Please contact your coordinator.`,
+        });
+        return;
+      }
+
       const [res] = await pick({
-        type: [types.pdf],
+        type: pickerTypesFor(allowed),
         allowMultiSelection: false,
       });
 
       if (!res?.uri) return;
 
-      if (res.size && res.size > MAX_FILE_BYTES) {
-        showFeedback(
-          'error',
-          'File Too Large',
-          'The file is larger than 10 MB. Please choose a smaller PDF.',
-        );
+      const problem = checkFile(
+        res,
+        allowed,
+        isFallback ? null : rules.max_upload_size_kb,
+      );
+      if (problem) {
+        setRuleError(problem);
         return;
       }
 
       const [copy] = await keepLocalCopy({
-        files: [{ uri: res.uri, fileName: res.name ?? 'document.pdf' }],
+        files: [{ uri: res.uri, fileName: res.name ?? 'document' }],
         destination: 'cachesDirectory',
       });
 
@@ -603,7 +650,7 @@ export const Documents = () => {
         showFeedback(
           'error',
           'Selection Error',
-          'Could not read that file. Please try another PDF.',
+          'Could not read that file. Please try another file.',
         );
         return;
       }
@@ -616,7 +663,7 @@ export const Documents = () => {
           uri: copy.localUri,
           name: res.name,
           size: res.size,
-          type: 'application/pdf',
+          type: res.type ?? 'application/octet-stream',
         },
       });
     } catch (err: any) {
@@ -661,6 +708,12 @@ export const Documents = () => {
     } catch (uploadErr: any) {
       setIsUploading(null);
       // Stay on the preview so the intern can retry without picking again
+      if (isUploadRuleError(uploadErr)) {
+        const message = uploadErrorMessage(uploadErr);
+        setUploadError(message);
+        setRuleError({ title: 'File Not Accepted', message });
+        return;
+      }
       setUploadError(
         uploadErr?.response?.data?.message ||
           uploadErr?.message ||
@@ -673,6 +726,15 @@ export const Documents = () => {
     if (isUploading) return;
     setPendingUpload(null);
     setUploadError(null);
+    setRuleError(null);
+  };
+
+  const viewUploadRules = () => {
+    setRuleError(null);
+    setPendingUpload(null);
+    setUploadError(null);
+    // Let any open Modal finish closing before changing screens (iOS)
+    setTimeout(() => navigation.navigate('UploadRules'), 400);
   };
 
   // Removes an under-review submission so a new one can be uploaded
@@ -1162,18 +1224,26 @@ export const Documents = () => {
           </View>
 
           <View className="flex-1" style={{ backgroundColor: PAGE_BG }}>
-            {pendingUpload && (
-              <Pdf
-                source={{ uri: pendingUpload.file.uri }}
-                style={styles.pdf}
-                onError={(error: any) => {
-                  console.log('PDF Error:', error);
-                  setUploadError(
-                    'This file could not be opened. Choose a different PDF.',
-                  );
-                }}
-              />
-            )}
+            {pendingUpload &&
+              (isPdf(pendingUpload.file.name) ? (
+                <Pdf
+                  source={{ uri: pendingUpload.file.uri }}
+                  style={styles.pdf}
+                  onError={(error: any) => {
+                    console.log('PDF Error:', error);
+                    setUploadError(
+                      'This file could not be opened. Choose a different PDF.',
+                    );
+                  }}
+                />
+              ) : (
+                <View className="flex-1 items-center justify-center px-8">
+                  <FileText color={themeColor} size={48} />
+                  <Text className="mt-3 text-center" style={{ color: INK }}>
+                    {pendingUpload.file.name}
+                  </Text>
+                </View>
+              ))}
           </View>
 
           <View
@@ -1225,8 +1295,29 @@ export const Documents = () => {
               </Pressable>
             </View>
           </View>
+
+          {/* Drawn inside this Modal, so iOS doesn't stack two Modals */}
+          <UploadRulesErrorModal
+            inline
+            visible={!!ruleError && !!pendingUpload}
+            title={ruleError?.title ?? ''}
+            message={ruleError?.message ?? ''}
+            themeColor={themeColor}
+            onClose={() => setRuleError(null)}
+            onViewRules={viewUploadRules}
+          />
         </View>
       </Modal>
+
+      {/* Rules broken before the preview opened */}
+      <UploadRulesErrorModal
+        visible={!!ruleError && !pendingUpload}
+        title={ruleError?.title ?? ''}
+        message={ruleError?.message ?? ''}
+        themeColor={themeColor}
+        onClose={() => setRuleError(null)}
+        onViewRules={viewUploadRules}
+      />
 
       {/* PDF preview modal */}
       <Modal
@@ -1249,7 +1340,7 @@ export const Documents = () => {
                 {selectedDoc?.title}
               </Text>
               <Text className="text-[12px] mt-0.5" style={{ color: MUTED }}>
-                PDF preview
+                File preview
               </Text>
             </View>
             <Pressable
@@ -1278,6 +1369,21 @@ export const Documents = () => {
                 <Text className="mt-4 font-medium" style={{ color: MUTED }}>
                   Downloading document preview...
                 </Text>
+              </View>
+            ) : localPdfPath && !isPdf(localPdfPath) ? (
+              <View className="flex-1 items-center justify-center">
+                <FileText color={themeColor} size={48} />
+                <Pressable
+                  onPress={() =>
+                    openFile(localPdfPath).catch(() =>
+                      showToast('No app can open this file.', 'error'),
+                    )
+                  }
+                  className="mt-4 px-5 py-3 rounded-xl"
+                  style={{ backgroundColor: themeColor }}
+                >
+                  <Text className="text-white font-semibold">Open file</Text>
+                </Pressable>
               </View>
             ) : localPdfPath ? (
               <Pdf

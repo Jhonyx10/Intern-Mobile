@@ -3,6 +3,13 @@ import { api } from '../api';
 import { Platform } from 'react-native';
 import ReactNativeBlobUtil from 'react-native-blob-util';
 
+const MIME_TYPES: Record<string, string> = {
+    pdf: 'application/pdf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    csv: 'text/csv',
+};
+
 export const useDocuments = () => {
     return useQuery({
         queryKey: ['documents'],
@@ -26,7 +33,7 @@ export const useUploadDocument = () => {
             formData.append('file', {
                 uri: Platform.OS === 'ios' ? file.uri.replace('file://', '') : file.uri,
                 name: file.name || 'document.pdf',
-                type: file.type || 'application/pdf',
+                type: file.type || 'application/octet-stream',
             } as any);
 
             const { data } = await api.post('/intern/documents/upload', formData, {
@@ -86,24 +93,38 @@ export const downloadDocumentFile = async (documentId: string, period?: string) 
 
     const base64Data = ReactNativeBlobUtil.base64.encode(binary);
 
+    // Keep the real extension, taken from the filename the server sends
+    const disposition = String(response.headers['content-disposition'] ?? '');
+    const ext = disposition.match(/\.(pdf|docx|doc|csv)\b/i)?.[1].toLowerCase() ?? 'pdf';
+
     const { fs } = ReactNativeBlobUtil;
     const suffix = period ? `_${period}` : '';
-    const path = `${fs.dirs.CacheDir}/doc_${documentId}${suffix}_${Date.now()}.pdf`;
+    const path = `${fs.dirs.CacheDir}/doc_${documentId}${suffix}_${Date.now()}.${ext}`;
 
     await fs.writeFile(path, base64Data, 'base64');
 
     return Platform.OS === 'android' ? `file://${path}` : path;
 };
 
+// Opens a Word or CSV file in another app on the phone
+export const openFile = async (uri: string) => {
+    const path = uri.replace('file://', '');
+    if (Platform.OS === 'ios') {
+        return ReactNativeBlobUtil.ios.openDocument(path);
+    }
+    const ext = path.split('.').pop() ?? '';
+    return ReactNativeBlobUtil.android.actionViewIntent(path, MIME_TYPES[ext] ?? '*/*');
+};
+
 export const useCancelSubmission = () => {
-  const queryClient = useQueryClient();
-  return useMutation({
-    mutationFn: async (submissionId: number) => {
-      const res = await api.delete(`intern/documents/submissions/${submissionId}`);
-      return res.data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['documents'] });
-    },
-  });
+    const queryClient = useQueryClient();
+    return useMutation({
+        mutationFn: async (submissionId: number) => {
+            const res = await api.delete(`intern/documents/submissions/${submissionId}`);
+            return res.data;
+        },
+        onSuccess: () => {
+            queryClient.invalidateQueries({ queryKey: ['documents'] });
+        },
+    });
 };

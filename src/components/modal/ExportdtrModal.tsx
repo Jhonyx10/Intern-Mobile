@@ -43,6 +43,8 @@ type Mode =
   | 'custom'
   | 'all';
 
+type Tab = 'export' | 'template';
+
 const WEEK = { weekStartsOn: 1 as const }; // Monday; use 0 for Sunday
 
 const PRESETS: { key: Mode; label: string }[] = [
@@ -60,8 +62,13 @@ interface Props {
   visible: boolean;
   onClose: () => void;
   onExport: (type: 'pdf' | 'csv', range: DateRange | null) => void;
+  /** Blank DTR (pdf) or blank weekly report (csv), to fill in by hand */
+  onExportTemplate: (type: 'pdf' | 'csv') => void;
   isExporting: boolean;
   themeColor: string;
+  /** Shown on the template tab: what gets prefilled */
+  templateCompany?: string;
+  templateHours?: string;
 }
 
 function DateField({
@@ -123,13 +130,31 @@ function Stepper({
   );
 }
 
+function InfoRow({ label, value }: { label: string; value: string }) {
+  return (
+    <View className="flex-row items-center justify-between py-1">
+      <Text className="text-[12px] text-slate-500">{label}</Text>
+      <Text
+        className="ml-3 flex-1 text-right text-[12px] font-semibold text-slate-800"
+        numberOfLines={1}
+      >
+        {value}
+      </Text>
+    </View>
+  );
+}
+
 export default function ExportDtrModal({
   visible,
   onClose,
   onExport,
+  onExportTemplate,
   isExporting,
   themeColor,
+  templateCompany,
+  templateHours,
 }: Props) {
+  const [tab, setTab] = useState<Tab>('export');
   const [mode, setMode] = useState<Mode>('this_month');
   const [from, setFrom] = useState(new Date());
   const [to, setTo] = useState(new Date());
@@ -185,7 +210,8 @@ export default function ExportDtrModal({
       )}`
     : 'Every log on record';
 
-  const disabled = invalid || isExporting;
+  // The template does not depend on the date range
+  const disabled = tab === 'export' ? invalid || isExporting : isExporting;
 
   return (
     <Modal
@@ -213,86 +239,145 @@ export default function ExportDtrModal({
             </Pressable>
           </View>
 
-          <View className="flex-row flex-wrap" style={{ gap: 8 }}>
-            {PRESETS.map(p => {
-              const active = mode === p.key;
+          {/* Export my logs / blank template */}
+          <View
+            className="flex-row rounded-2xl p-1 mb-4"
+            style={{ backgroundColor: '#F1F5F9' }}
+          >
+            {(
+              [
+                { key: 'export', label: 'My logs' },
+                { key: 'template', label: 'Blank template' },
+              ] as { key: Tab; label: string }[]
+            ).map(t => {
+              const active = tab === t.key;
               return (
                 <Pressable
-                  key={p.key}
-                  onPress={() => setMode(p.key)}
-                  className="rounded-full px-3.5 py-2 border"
-                  style={{
-                    borderColor: active ? themeColor : '#E2E8F0',
-                    backgroundColor: active
-                      ? withAlpha(themeColor, '12')
-                      : '#fff',
-                  }}
+                  key={t.key}
+                  onPress={() => setTab(t.key)}
+                  className="flex-1 items-center rounded-xl py-2"
+                  style={{ backgroundColor: active ? '#fff' : 'transparent' }}
                 >
                   <Text
                     className="text-[12px] font-semibold"
                     style={{ color: active ? themeColor : '#64748B' }}
                   >
-                    {p.label}
+                    {t.label}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
 
-          {mode === 'months' && (
-            <Animated.View
-              entering={FadeIn.duration(150)}
-              className="mt-4 flex-row items-center justify-between"
-            >
-              <Stepper
-                label={format(fromMonth, 'MMM yyyy')}
-                onPrev={() => setFromMonth(m => subMonths(m, 1))}
-                onNext={() => setFromMonth(m => addMonths(m, 1))}
-              />
-              <Text className="text-[12px] text-slate-400">to</Text>
-              <Stepper
-                label={format(toMonth, 'MMM yyyy')}
-                onPrev={() => setToMonth(m => subMonths(m, 1))}
-                onNext={() => setToMonth(m => addMonths(m, 1))}
-              />
+          {tab === 'export' ? (
+            <>
+              <View className="flex-row flex-wrap" style={{ gap: 8 }}>
+                {PRESETS.map(p => {
+                  const active = mode === p.key;
+                  return (
+                    <Pressable
+                      key={p.key}
+                      onPress={() => setMode(p.key)}
+                      className="rounded-full px-3.5 py-2 border"
+                      style={{
+                        borderColor: active ? themeColor : '#E2E8F0',
+                        backgroundColor: active
+                          ? withAlpha(themeColor, '12')
+                          : '#fff',
+                      }}
+                    >
+                      <Text
+                        className="text-[12px] font-semibold"
+                        style={{ color: active ? themeColor : '#64748B' }}
+                      >
+                        {p.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+
+              {mode === 'months' && (
+                <Animated.View
+                  entering={FadeIn.duration(150)}
+                  className="mt-4 flex-row items-center justify-between"
+                >
+                  <Stepper
+                    label={format(fromMonth, 'MMM yyyy')}
+                    onPrev={() => setFromMonth(m => subMonths(m, 1))}
+                    onNext={() => setFromMonth(m => addMonths(m, 1))}
+                  />
+                  <Text className="text-[12px] text-slate-400">to</Text>
+                  <Stepper
+                    label={format(toMonth, 'MMM yyyy')}
+                    onPrev={() => setToMonth(m => subMonths(m, 1))}
+                    onNext={() => setToMonth(m => addMonths(m, 1))}
+                  />
+                </Animated.View>
+              )}
+
+              {mode === 'custom' && (
+                <Animated.View
+                  entering={FadeIn.duration(150)}
+                  className="mt-4 flex-row items-center justify-between"
+                >
+                  <DateField value={from} onChange={setFrom} />
+                  <Text className="text-[12px] text-slate-400">to</Text>
+                  <DateField value={to} onChange={setTo} />
+                </Animated.View>
+              )}
+
+              {mode === 'year' && (
+                <Animated.View
+                  entering={FadeIn.duration(150)}
+                  className="mt-4 flex-row"
+                >
+                  <Stepper
+                    label={String(year)}
+                    onPrev={() => setYear(y => y - 1)}
+                    onNext={() => setYear(y => y + 1)}
+                  />
+                </Animated.View>
+              )}
+
+              <Text
+                className="mt-4 text-[12px]"
+                style={{ color: invalid ? '#DC2626' : '#94A3B8' }}
+              >
+                {summary}
+              </Text>
+            </>
+          ) : (
+            <Animated.View entering={FadeIn.duration(150)}>
+              <Text className="text-[13px] leading-5 text-slate-600">
+                A blank form to fill in by hand, for when your supervisor
+                doesn't use the app. The PDF is the monthly DTR. The CSV is a
+                weekly report sheet.
+              </Text>
+              <View
+                className="mt-3 rounded-2xl px-3 py-2"
+                style={{ backgroundColor: '#F8FAFC' }}
+              >
+                <InfoRow
+                  label="Company"
+                  value={templateCompany?.trim() || 'Not assigned'}
+                />
+                <InfoRow
+                  label="Official hours"
+                  value={templateHours?.trim() || 'Not set'}
+                />
+              </View>
             </Animated.View>
           )}
-
-          {mode === 'custom' && (
-            <Animated.View
-              entering={FadeIn.duration(150)}
-              className="mt-4 flex-row items-center justify-between"
-            >
-              <DateField value={from} onChange={setFrom} />
-              <Text className="text-[12px] text-slate-400">to</Text>
-              <DateField value={to} onChange={setTo} />
-            </Animated.View>
-          )}
-
-          {mode === 'year' && (
-            <Animated.View
-              entering={FadeIn.duration(150)}
-              className="mt-4 flex-row"
-            >
-              <Stepper
-                label={String(year)}
-                onPrev={() => setYear(y => y - 1)}
-                onNext={() => setYear(y => y + 1)}
-              />
-            </Animated.View>
-          )}
-
-          <Text
-            className="mt-4 text-[12px]"
-            style={{ color: invalid ? '#DC2626' : '#94A3B8' }}
-          >
-            {summary}
-          </Text>
 
           <View className="mt-4 flex-row" style={{ gap: 10 }}>
             <Pressable
               disabled={disabled}
-              onPress={() => onExport('csv', safeRange)}
+              onPress={() =>
+                tab === 'export'
+                  ? onExport('csv', safeRange)
+                  : onExportTemplate('csv')
+              }
               className="flex-1 flex-row items-center justify-center rounded-2xl border border-slate-200 py-3"
               style={{ opacity: disabled ? 0.4 : 1 }}
             >
@@ -303,7 +388,11 @@ export default function ExportDtrModal({
             </Pressable>
             <Pressable
               disabled={disabled}
-              onPress={() => onExport('pdf', safeRange)}
+              onPress={() =>
+                tab === 'export'
+                  ? onExport('pdf', safeRange)
+                  : onExportTemplate('pdf')
+              }
               className="flex-1 flex-row items-center justify-center rounded-2xl py-3"
               style={{
                 backgroundColor: themeColor,

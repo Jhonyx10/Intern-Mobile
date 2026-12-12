@@ -9,11 +9,12 @@ import BottomTabs from './BottomTabs';
 
 import UpdateTaskScreen from '../pages/UpdateTaskScreen';
 import { MyEvaluation } from '../pages/MyEvaluation';
-import { Settings } from '../pages/Settings'
+import { Settings } from '../pages/Settings';
 import { TimeLogHistory } from '../pages/TimeLogHistory';
 import TimeLogDetails from '../pages/TimeLogDetails';
 import Notifications from '../pages/Notifications';
 import OfflineShiftDetails from '../pages/OfflineShiftDetails';
+import UploadRulesScreen from '../pages/UploadRulesScreen';
 
 export type RootStackParamList = {
   Login: undefined;
@@ -30,6 +31,7 @@ export type RootStackParamList = {
   TimeLogHistory: undefined;
   TimeLogDetails: { timeLogId: number };
   Notifications: undefined;
+  UploadRules: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -83,6 +85,11 @@ export default function RootNavigator() {
             <Stack.Screen
               name="Notifications"
               component={Notifications}
+              options={{ presentation: 'card' }}
+            />
+            <Stack.Screen
+              name="UploadRules"
+              component={UploadRulesScreen}
               options={{ presentation: 'card' }}
             />
           </Stack.Group>

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Text, View, Modal, Pressable } from 'react-native';
-import { MapPinOff } from 'lucide-react-native';
+import { Images, MapPinOff } from 'lucide-react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -9,6 +9,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import { useEffect } from 'react';
+import { useUploadRules, formatSize } from '../../util/queries/generalSettings';
 
 function withAlpha(hex: string, alpha: string) {
   return `${hex}${alpha}`;
@@ -25,6 +26,10 @@ export default function TaskNoteModal({
   onProceed: () => void;
   themeColor: string;
 }) {
+  // Photo limits from the system's general settings
+  const { rules, isFallback } = useUploadRules();
+  const maxPhotos = rules.max_task_photos_per_log;
+
   const cardScale = useSharedValue(0.92);
   const cardOpacity = useSharedValue(0);
   const backdropOpacity = useSharedValue(0);
@@ -113,13 +118,30 @@ export default function TaskNoteModal({
               style={{ backgroundColor: withAlpha(themeColor, '08') }}
             >
               <Text className="text-sm leading-[22px] text-slate-700">
-                You're punching out while outside the building premises during working hours.{' '}
+                You're punching out while outside the building premises during
+                working hours.{' '}
                 <Text className="font-semibold" style={{ color: themeColor }}>
                   Please state your reason on your note
                 </Text>{' '}
                 when updating your task log.
               </Text>
             </View>
+
+            {/* Hidden until the real setting has loaded, so no wrong number shows */}
+            {!isFallback && (
+              <View className="flex-row items-center mt-3 px-1">
+                <Images color={themeColor} size={15} strokeWidth={2.25} />
+                <Text className="flex-1 ml-2 text-xs leading-[18px] text-slate-500">
+                  {maxPhotos === 0
+                    ? 'Photo uploads are turned off for task logs.'
+                    : `You can attach up to ${maxPhotos} ${
+                        maxPhotos === 1 ? 'photo' : 'photos'
+                      } per time log, ${formatSize(
+                        rules.max_image_size_kb,
+                      )} max each.`}
+                </Text>
+              </View>
+            )}
           </View>
 
           {/* Actions */}

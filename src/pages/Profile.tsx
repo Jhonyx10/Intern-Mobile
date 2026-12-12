@@ -22,6 +22,7 @@ import {
   Building2,
   UserCircle,
   MapPin,
+  UploadCloud,
 } from 'lucide-react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import Reanimated, { FadeInUp } from 'react-native-reanimated';
@@ -170,6 +171,12 @@ export default function Profile({
       label: 'Settings',
       sublabel: 'Notifications, appearance, and account',
       onPress: () => navigation.navigate('Settings'),
+    },
+    {
+      icon: UploadCloud,
+      label: 'Upload Rules',
+      sublabel: 'Allowed file types, sizes, and photo limits',
+      onPress: () => navigation.navigate('UploadRules'),
     },
   ];
 

@@ -6,7 +6,7 @@ import Animated, {
   useAnimatedStyle,
   useSharedValue,
   withSpring,
-  withTiming,
+  withTiming,st
 } from 'react-native-reanimated';
 import { useEffect } from 'react';
 import { useUploadRules, formatSize } from '../../util/queries/generalSettings';

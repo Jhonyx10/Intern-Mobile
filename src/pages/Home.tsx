@@ -144,6 +144,10 @@ export default function Home() {
     message: string;
   } | null>(null);
 
+  const wasRejected = Boolean((timeStatus as any)?.face_rejected);
+  const rejectionReason: string | undefined = (timeStatus as any)
+    ?.face_rejection_reason;
+
   const handleEnroll = async (imageUri: string) => {
     try {
       await enrollFace({ image: imageUri });
@@ -1257,7 +1261,7 @@ export default function Home() {
               >
                 <ScanFace color={themeColor} size={40} />
               </View>
-              {enrollError && (
+              {wasRejected && !enrollError && (
                 <View
                   className="w-full rounded-2xl p-4 mb-6 flex-row items-start"
                   style={{
@@ -1273,10 +1277,11 @@ export default function Home() {
                   />
                   <View className="flex-1 ml-3">
                     <Text className="text-[14px] font-bold text-red-700">
-                      {enrollError.title}
+                      Your face enrollment was rejected
                     </Text>
                     <Text className="text-[13px] text-red-600 mt-1 leading-5">
-                      {enrollError.message}
+                      {rejectionReason ??
+                        'Please enroll again with a clear photo of your face.'}
                     </Text>
                   </View>
                 </View>

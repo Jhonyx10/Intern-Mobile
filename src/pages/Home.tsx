@@ -117,20 +117,42 @@ type EnrollError = { title: string; message: string };
 // Turns whatever the server (or the network) returned into a title + message
 // the intern can read on the Face Enrollment Required page.
 function toEnrollError(err: any): EnrollError {
-  // No response at all: offline, timed out, or the server is unreachable
-  if (!err?.response) {
+  // Some axios interceptors unwrap the error, so also accept { status, data } on the error itself.
+  const response =
+    err?.response ??
+    (err?.status || err?.data ? { status: err.status, data: err.data } : null);
+
+  if (!response) {
+    const isNetwork =
+      err?.code === 'ERR_NETWORK' ||
+      err?.code === 'ECONNABORTED' ||
+      err?.message === 'Network Error' ||
+      /timeout/i.test(err?.message ?? '');
+
+    if (isNetwork) {
+      return {
+        title: 'No Connection',
+        message:
+          'We could not reach the server. Check your Wi-Fi or mobile data, then try again.',
+      };
+    }
+
+    // Not a network problem and no server response: show what we actually got
     return {
-      title: 'No Connection',
-      message:
-        'We could not reach the server. Check your Wi-Fi or mobile data, then try again.',
+      title: 'Enrollment Failed',
+      message: err?.message ?? 'Face enrollment failed. Please try again.',
     };
   }
 
-  const status: number | undefined = err.response.status;
-  const data = err.response.data;
-  const code: string | undefined = data?.code;
+  const status: number | undefined = response.status;
+  // data can be a string (HTML error page) or an object
+  const data =
+    typeof response.data === 'object' && response.data !== null
+      ? response.data
+      : {};
+  const code: string | undefined = data.code;
   const serverMessage: string | undefined =
-    data?.errors?.image?.[0] ?? data?.message;
+    data.errors?.image?.[0] ?? data.message;
 
   if (code === 'FACE_ENROLLED_ON_INACTIVE_ACCOUNT') {
     return {
@@ -158,8 +180,7 @@ function toEnrollError(err: any): EnrollError {
     };
   }
 
-  // Photo problems: no face, several faces, too dark, blurry, too big...
-  if (status === 422 && data?.errors?.image) {
+  if (status === 422 && data.errors?.image) {
     return {
       title: 'Photo Not Accepted',
       message: serverMessage ?? 'Please take a clearer photo and try again.',
@@ -217,19 +238,24 @@ export default function Home() {
   const rejectionReason: string | undefined = (timeStatus as any)
     ?.face_rejection_reason;
 
-  const handleEnroll = async (imageUri: string) => {
-    // Close the camera right away. The loading state is shown on the
-    // Face Enrollment Required page while the photo is being verified.
-    setStartFaceEnroll(false);
-    setEnrollError(null);
+const handleEnroll = async (imageUri: string) => {
+  setStartFaceEnroll(false);
+  setEnrollError(null);
 
-    try {
-      await enrollFace({ image: imageUri });
-      showToast('Face enrolled successfully!', 'success');
-    } catch (err: any) {
-      setEnrollError(toEnrollError(err));
-    }
-  };
+  try {
+    await enrollFace({ image: imageUri });
+    showToast('Face enrolled successfully!', 'success');
+  } catch (err: any) {
+    // TEMP: remove once the banner shows correctly
+    console.log(
+      'ENROLL ERR',
+      err?.response?.status ?? err?.status,
+      JSON.stringify(err?.response?.data ?? err?.data),
+      err?.message,
+    );
+    setEnrollError(toEnrollError(err));
+  }
+};
 
   // Notification Hooks
   // (the unread badge on the header bell is handled inside <NotificationBell />)

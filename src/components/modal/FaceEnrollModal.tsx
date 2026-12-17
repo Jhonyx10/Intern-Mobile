@@ -38,7 +38,7 @@ const FaceEnrollModal = React.memo(
     onClose: () => void;
     onEnroll: (uri: string) => Promise<void> | void;
     // Called only for camera/capture failures. Server errors are handled by
-    // the parent's onEnroll, which also closes this modal.
+    // the parent's onEnroll, which shows them on the enrollment page.
     onError?: (message: string) => void;
     isEnrolling: boolean;
     themeColor: string;
@@ -75,6 +75,8 @@ const FaceEnrollModal = React.memo(
     onEnrollRef.current = onEnroll;
     const onErrorRef = useRef(onError);
     onErrorRef.current = onError;
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
     const isVerified = blinkCount >= REQUIRED_BLINKS;
 
     useEffect(() => {
@@ -82,6 +84,14 @@ const FaceEnrollModal = React.memo(
         requestPermission();
       }
     }, [visible, hasPermission]);
+
+    // Safety net: once the parent starts enrolling, this camera screen has
+    // done its job, so close it. The parent shows the loading state.
+    useEffect(() => {
+      if (visible && isEnrolling) {
+        onCloseRef.current();
+      }
+    }, [visible, isEnrolling]);
 
     // Full reset + warm-up delay every time the modal opens.
     useEffect(() => {
@@ -226,7 +236,7 @@ const FaceEnrollModal = React.memo(
           // Hand the photo to the parent and return right away. The parent
           // closes this modal and shows its own loading state while it verifies.
           Promise.resolve(onEnrollRef.current(uri)).catch(err =>
-            console.warn('Punch handler threw:', err),
+            console.warn('Enroll handler threw:', err),
           );
         }
       } catch (e: any) {
@@ -267,8 +277,6 @@ const FaceEnrollModal = React.memo(
       ? 'Getting ready...'
       : timedOut
       ? "That took a bit long — let's try again."
-      : isEnrolling
-      ? 'Verifying your face...'
       : isVerified
       ? 'Perfect! Capturing...'
       : `Position your face inside the guide and blink (${blinkCount}/${REQUIRED_BLINKS})`;
@@ -351,7 +359,7 @@ const FaceEnrollModal = React.memo(
               {statusText}
             </Text>
 
-            {(isVerified || isEnrolling) && (
+            {isVerified && (
               <View className="items-center justify-center py-2">
                 <ActivityIndicator color={themeColor} size="large" />
               </View>

@@ -112,6 +112,78 @@ async function requestLocationPermission(): Promise<boolean> {
   return true;
 }
 
+type EnrollError = { title: string; message: string };
+
+// Turns whatever the server (or the network) returned into a title + message
+// the intern can read on the Face Enrollment Required page.
+function toEnrollError(err: any): EnrollError {
+  // No response at all: offline, timed out, or the server is unreachable
+  if (!err?.response) {
+    return {
+      title: 'No Connection',
+      message:
+        'We could not reach the server. Check your Wi-Fi or mobile data, then try again.',
+    };
+  }
+
+  const status: number | undefined = err.response.status;
+  const data = err.response.data;
+  const code: string | undefined = data?.code;
+  const serverMessage: string | undefined =
+    data?.errors?.image?.[0] ?? data?.message;
+
+  if (code === 'FACE_ENROLLED_ON_INACTIVE_ACCOUNT') {
+    return {
+      title: 'Face Linked to a Previous Account',
+      message:
+        serverMessage ??
+        'This face is linked to a previous account. Please contact your coordinator.',
+    };
+  }
+
+  if (code === 'FACE_ALREADY_ENROLLED') {
+    return {
+      title: 'Face Already Enrolled',
+      message:
+        'This face is already enrolled to another account. If you think this is a mistake, please contact your coordinator.',
+    };
+  }
+
+  if (code === 'FACE_ALREADY_ENROLLED_SELF') {
+    return {
+      title: 'Already Enrolled',
+      message:
+        serverMessage ??
+        'Your face is already enrolled. Please close the app and open it again.',
+    };
+  }
+
+  // Photo problems: no face, several faces, too dark, blurry, too big...
+  if (status === 422 && data?.errors?.image) {
+    return {
+      title: 'Photo Not Accepted',
+      message: serverMessage ?? 'Please take a clearer photo and try again.',
+    };
+  }
+
+  if (status && status >= 500) {
+    return {
+      title: 'Service Unavailable',
+      message:
+        serverMessage ??
+        'The face recognition service is not available right now. Please try again in a moment.',
+    };
+  }
+
+  return {
+    title: 'Enrollment Failed',
+    message:
+      serverMessage ??
+      err?.message ??
+      'Face enrollment failed. Please try again.',
+  };
+}
+
 export default function Home() {
   const {
     data: dashboard,
@@ -139,46 +211,23 @@ export default function Home() {
   const faceNotEnrolled =
     !isCompleted && timeStatus && !timeStatus.face_enrolled;
   const [startFaceEnroll, setStartFaceEnroll] = useState(false);
-  const [enrollError, setEnrollError] = useState<{
-    title: string;
-    message: string;
-  } | null>(null);
+  const [enrollError, setEnrollError] = useState<EnrollError | null>(null);
 
   const wasRejected = Boolean((timeStatus as any)?.face_rejected);
   const rejectionReason: string | undefined = (timeStatus as any)
     ?.face_rejection_reason;
 
   const handleEnroll = async (imageUri: string) => {
+    // Close the camera right away. The loading state is shown on the
+    // Face Enrollment Required page while the photo is being verified.
+    setStartFaceEnroll(false);
+    setEnrollError(null);
+
     try {
       await enrollFace({ image: imageUri });
-      setStartFaceEnroll(false);
-      setEnrollError(null);
       showToast('Face enrolled successfully!', 'success');
     } catch (err: any) {
-      setStartFaceEnroll(false); // closes the camera
-
-      const data = err?.response?.data;
-      const serverMessage: string | undefined =
-        data?.errors?.image?.[0] ?? data?.message;
-      const isDuplicate =
-        data?.code === 'FACE_ALREADY_ENROLLED' ||
-        /already enrolled/i.test(serverMessage ?? '');
-
-      setEnrollError(
-        isDuplicate
-          ? {
-              title: 'Face Already Enrolled',
-              message:
-                'This face is already enrolled to another account. If you think this is a mistake, please contact your coordinator.',
-            }
-          : {
-              title: 'Enrollment Failed',
-              message:
-                serverMessage ??
-                err?.message ??
-                'Face enrollment failed. Please try again.',
-            },
-      );
+      setEnrollError(toEnrollError(err));
     }
   };
 
@@ -1247,13 +1296,15 @@ export default function Home() {
                 You must complete face enrollment before using the app.
               </Text>
             </View>
-            <View
-              style={{
-                flex: 1,
+            <ScrollView
+              style={{ flex: 1 }}
+              contentContainerStyle={{
                 alignItems: 'center',
                 padding: 24,
                 paddingTop: 64,
               }}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
             >
               <View
                 className="items-center justify-center rounded-full bg-slate-100 mb-6"
@@ -1261,7 +1312,9 @@ export default function Home() {
               >
                 <ScanFace color={themeColor} size={40} />
               </View>
-              {wasRejected && !enrollError && (
+
+              {/* Earlier rejection by the coordinator */}
+              {wasRejected && !enrollError && !isEnrolling && (
                 <View
                   className="w-full rounded-2xl p-4 mb-6 flex-row items-start"
                   style={{
@@ -1286,6 +1339,61 @@ export default function Home() {
                   </View>
                 </View>
               )}
+
+              {/* Something failed during this attempt */}
+              {enrollError && !isEnrolling && (
+                <View
+                  className="w-full rounded-2xl p-4 mb-6 flex-row items-start"
+                  style={{
+                    backgroundColor: '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: '#FCA5A5',
+                  }}
+                >
+                  <ShieldAlert
+                    color="#DC2626"
+                    size={20}
+                    style={{ marginTop: 2 }}
+                  />
+                  <View className="flex-1 ml-3">
+                    <Text className="text-[14px] font-bold text-red-700">
+                      {enrollError.title}
+                    </Text>
+                    <Text className="text-[13px] text-red-600 mt-1 leading-5">
+                      {enrollError.message}
+                    </Text>
+                  </View>
+                </View>
+              )}
+
+              {/* The photo is being verified (the camera has already closed) */}
+              {isEnrolling && (
+                <View
+                  className="w-full rounded-2xl p-4 mb-6 flex-row items-center"
+                  style={{
+                    backgroundColor: withAlpha(themeColor, '12'),
+                    borderWidth: 1,
+                    borderColor: withAlpha(themeColor, '33'),
+                  }}
+                >
+                  <ActivityIndicator color={themeColor} />
+                  <View className="flex-1 ml-3">
+                    <Text
+                      className="text-[14px] font-bold"
+                      style={{ color: INK }}
+                    >
+                      Verifying your face...
+                    </Text>
+                    <Text
+                      className="text-[12px] mt-0.5 leading-5"
+                      style={{ color: MUTED }}
+                    >
+                      This can take a few seconds. Please keep the app open.
+                    </Text>
+                  </View>
+                </View>
+              )}
+
               <Text
                 style={{
                   fontSize: 15,
@@ -1305,11 +1413,19 @@ export default function Home() {
                   setEnrollError(null);
                   setStartFaceEnroll(true);
                 }}
+                disabled={isEnrolling}
                 className="w-full rounded-2xl py-4 items-center"
-                style={{ backgroundColor: themeColor }}
+                style={{
+                  backgroundColor: themeColor,
+                  opacity: isEnrolling ? 0.6 : 1,
+                }}
               >
                 <Text className="text-white font-bold text-base">
-                  {enrollError ? 'Try Again' : 'Start Face Enrollment'}
+                  {isEnrolling
+                    ? 'Verifying...'
+                    : enrollError
+                    ? 'Try Again'
+                    : 'Start Face Enrollment'}
                 </Text>
               </Pressable>
 
@@ -1329,7 +1445,7 @@ export default function Home() {
                 captureLabel="Enroll My Face"
                 onClose={() => setStartFaceEnroll(false)}
               />
-            </View>
+            </ScrollView>
           </View>
         </Modal>
       )}
